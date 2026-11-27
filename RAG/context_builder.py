@@ -1,27 +1,33 @@
+from typing import Any, Dict, List, Optional
 import config
-from .retriever import retrieve, format_context
-from typing import Dict, Optional, Any
+from .retriever import retrieve_results_with_diagnostics
+from .text_cleaner import clean_retrieval_text
 
-class ContextBuilder:
+NO_CONTEXT = "No relevant context found in the knowledge base."
 
-    def __init__(self, retriever_func=retrieve, top_k: int = config.TOP_K, retrieval_metrics: Optional[Dict[str, Any]] = None):
-        self.retriever_func = retriever_func
-        self.top_k = top_k
-        self.retrieval_metrics = retrieval_metrics
 
-    def build(self, query: str, customer_id: int) -> str:
-        hits = self.retriever_func(
-            query,
-            customer_id=customer_id,
-            top_k=self.top_k,
-            metrics=self.retrieval_metrics,
-        )
-        return format_context(hits)
+def format_context(results: List[dict]) -> str:
+    parts = []
+    seen = set()
+    for result in results:
+        text = clean_retrieval_text(result["text"])
+        if text and text not in seen:
+            parts.append(text)
+            seen.add(text)
+    return "\n\n".join(parts) or NO_CONTEXT
+
 
 def build_context(
     query: str,
     customer_id: int,
-    top_k: int = config.TOP_K,
-    retrieval_metrics: Optional[Dict[str, Any]] = None,
+    k_cases: int = config.RETRIEVE_K_CASES,
+    k_kb: int = config.RETRIEVE_K_KB,
+    diagnostics: Optional[Dict[str, Any]] = None,
 ) -> str:
-    return ContextBuilder(top_k=top_k, retrieval_metrics=retrieval_metrics).build(query, customer_id)
+    results, retrieval_diagnostics = retrieve_results_with_diagnostics(
+        query, customer_id=customer_id, k_cases=k_cases, k_kb=k_kb,
+    )
+    if diagnostics is not None:
+        diagnostics.update(retrieval_diagnostics)
+        diagnostics["result_count"] = len(results)
+    return format_context(results)

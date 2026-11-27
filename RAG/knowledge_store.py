@@ -39,16 +39,81 @@ class KnowledgeBaseStore:
                 cur.execute("SELECT * FROM kb_documents ORDER BY category, source_path")
             return cur.fetchall()
 
-    def list_documents_after(self, after_id: int) -> List[Dict[str, Any]]:
+    def list_documents_after(self, document_id: int) -> List[Dict[str, Any]]:
         with cursor(config.POSTGRES_KNOWLEDGE_DB) as cur:
             cur.execute(
                 "SELECT * FROM kb_documents WHERE id > %s ORDER BY id",
-                (after_id,),
+                (document_id,),
             )
             return cur.fetchall()
 
 
 class IncidentHistoryStore:
+
+    def upsert_case(
+        self,
+        case_id: Optional[int],
+        customer_id: int,
+        title: str,
+        text: str,
+    ) -> int:
+        if isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0:
+            raise ValueError("customer_id must be a positive integer")
+        if case_id is not None and (isinstance(case_id, bool) or not isinstance(case_id, int) or case_id <= 0):
+            raise ValueError("case_id must be a positive integer")
+
+        values = (
+            customer_id,
+            json.dumps({"customer": customer_id}),
+            title,
+            text,
+            json.dumps({"title": title, "text": text}),
+        )
+        with cursor(config.POSTGRES_KNOWLEDGE_DB) as cur:
+            if case_id is None:
+                cur.execute(
+                    """
+                    INSERT INTO incident_history
+                        (customer_id, source, metadata, summary, description, raw_payload)
+                    VALUES (%s, 'http-api', %s, %s, %s, %s)
+                    RETURNING id
+                    """,
+                    values,
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO incident_history
+                        (id, customer_id, source, metadata, summary, description, raw_payload)
+                    VALUES (%s, %s, 'http-api', %s, %s, %s, %s)
+                    ON CONFLICT (id) DO UPDATE
+                    SET customer_id = EXCLUDED.customer_id,
+                        source = EXCLUDED.source,
+                        metadata = EXCLUDED.metadata,
+                        summary = EXCLUDED.summary,
+                        description = EXCLUDED.description,
+                        raw_payload = EXCLUDED.raw_payload
+                    RETURNING id
+                    """,
+                    (case_id, *values),
+                )
+                cur.execute(
+                    """
+                    SELECT setval(
+                        pg_get_serial_sequence('incident_history', 'id'),
+                        GREATEST(
+                            (SELECT last_value FROM incident_history_id_seq),
+                            (SELECT COALESCE(MAX(id), 1) FROM incident_history)
+                        )
+                    )
+                    """
+                )
+            return cur.fetchone()["id"]
+
+    def delete_case(self, case_id: int) -> bool:
+        with cursor(config.POSTGRES_KNOWLEDGE_DB) as cur:
+            cur.execute("DELETE FROM incident_history WHERE id = %s", (case_id,))
+            return cur.rowcount > 0
 
     def add(
         self,
@@ -64,15 +129,17 @@ class IncidentHistoryStore:
     ) -> int:
         if isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0:
             raise ValueError("customer_id must be a positive integer")
+        
         with cursor(config.POSTGRES_KNOWLEDGE_DB) as cur:
             cur.execute(
                 """
                 INSERT INTO incident_history
-                    (incident_id, source, metadata, summary, description, severity, resolution, lessons_learned, raw_payload)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    (customer_id, incident_id, source, metadata, summary, description, severity, resolution, lessons_learned, raw_payload)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
                 (
+                    customer_id,
                     incident_id,
                     source,
                     json.dumps({"customer": customer_id}),
@@ -91,17 +158,16 @@ class IncidentHistoryStore:
             cur.execute("SELECT * FROM incident_history ORDER BY created_at DESC LIMIT %s", (limit,))
             return cur.fetchall()
 
-    def list_history_after(self, after_id: int) -> List[Dict[str, Any]]:
+    def list_history_after(self, history_id: int) -> List[Dict[str, Any]]:
         with cursor(config.POSTGRES_KNOWLEDGE_DB) as cur:
             cur.execute(
                 "SELECT * FROM incident_history WHERE id > %s ORDER BY id",
-                (after_id,),
+                (history_id,),
             )
             return cur.fetchall()
 
 
 class IndexStateStore:
-    
     def get_cursor(self, source: str) -> int:
         with cursor(config.POSTGRES_KNOWLEDGE_DB) as cur:
             cur.execute(

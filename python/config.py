@@ -30,19 +30,32 @@ API_HOST = "0.0.0.0"
 API_PORT = 8000
 MAX_REQUEST_BYTES = 1_048_576
 
-# RERANKER & EMBEDDER (CPU MODELS) ----------------------------------------------------------------------------------------------------------------------------------------------------------     
-CHUNK_SIZE = 200                
-CHUNK_OVERLAP = 40
-TOP_K = 5
-RERANKER_MODEL = "BAAI/bge-reranker-v2-m3"           # if you have limited resources: "cross-encoder/ms-marco-MiniLM-L2-v2"  
-_RRF_K = 60
-RERANK_CANDIDATES = 20          
+# RERANKER & EMBEDDER ----------------------------------------------------------------------------------------------------------------------------------------------------------     
+EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "intfloat/multilingual-e5-base")    # change it if it doesn't work well locally (light alternative: intfloat/multilingual-e5-small)
+RERANKER_MODEL = os.environ.get("RERANKER_MODEL", "BAAI/bge-reranker-v2-m3")            # change it if it doesn't work well locally (light alternative: cross-encoder/ms-marco-MiniLM-L2-v2)
+EMBEDDING_DEVICE = os.environ.get("EMBEDDING_DEVICE", "cpu")    # cpu | cuda | auto (torch is required for cuda)
+RERANKER_DEVICE = os.environ.get("RERANKER_DEVICE", "cpu")      # cpu | cuda | auto (torch is required for cuda)
+CHUNK_SIZE = 300
+CHUNK_OVERLAP = 50
+TOP_K = 10
+RETRIEVE_K_CASES = int(os.environ.get("RETRIEVE_K_CASES", "3"))
+RETRIEVE_K_KB = int(os.environ.get("RETRIEVE_K_KB", str(TOP_K)))
+VECTOR_SEARCH_CANDIDATES = int(os.environ.get("VECTOR_SEARCH_CANDIDATES", "30"))
+RETRIEVAL_DIAGNOSTICS_ENABLED = os.environ.get(
+    "RETRIEVAL_DIAGNOSTICS_ENABLED", ""
+).strip().lower() in {"1", "true", "yes"}
 RERANK_MIN_SCORE = None         
 RERANK_SCORE_MARGIN = None      
-RERANK_FUSION_WEIGHT = 1.0      
-LEXICAL_FUSION_WEIGHT = 1.5     
-CONTEXT_EXPAND_TOP = 1          
-EMBEDDING_MODEL = "intfloat/multilingual-e5-base"    # if you have limited resources: "intfloat/multilingual-e5-small"
+VECTOR_FUSION_WEIGHT = float(os.environ.get("VECTOR_FUSION_WEIGHT", "0"))      # the cross-encoder already reads every vector candidate: its rank is kept only as an optional tie-breaker
+RERANK_FUSION_WEIGHT = float(os.environ.get("RERANK_FUSION_WEIGHT", "1.0"))
+LEXICAL_FUSION_WEIGHT = float(os.environ.get("LEXICAL_FUSION_WEIGHT", "0.2"))
+ACTION_CANDIDATES = int(os.environ.get("ACTION_CANDIDATES", "8"))     # catalog actions always added to the rerank pool, so they do not compete with thousands of MITRE chunks for a vector slot (0 disables it)
+ACTION_LEXICAL_CANDIDATES = int(os.environ.get("ACTION_LEXICAL_CANDIDATES", "4"))
+ACTION_CATEGORY = "actions_catalog"
+ATTACK_EXPANSION_CANDIDATES = int(os.environ.get("ATTACK_EXPANSION_CANDIDATES", "3"))
+LEXICAL_CANDIDATES = int(os.environ.get("LEXICAL_CANDIDATES", "10"))   # chunks added to the rerank pool by the full-corpus BM25 search (0 disables it)
+LEXICAL_INDEX_TTL_SECONDS = int(os.environ.get("LEXICAL_INDEX_TTL_SECONDS", "300"))
+CONTEXT_EXPAND_TOP = 1  
 _MAX_QUERY_CHARS = 1600
 _MAX_DOCUMENT_CHARS = 2600
 _BATCH_SIZE = 128
@@ -121,15 +134,6 @@ OTEL_METRIC_EXPORT_INTERVAL_MS = 5000
 
 
 # RETRIEVE PARAMETERS ----------------------------------------------------------------------------------------------------------------------------------------------------------     
-_TECHNIQUE_ID = re.compile(r"(?<![A-Za-z0-9])[Tt](\d{4})(?:[._](\d{3}))?(?!\d)")
-_TOKEN = re.compile(r"[a-z0-9]+")
-_LEXICAL_STOP_WORDS = {
-    "a", "an", "and", "are", "as", "at", "by", "detected", "detection",
-    "for", "from", "high", "in", "is", "of", "on", "or", "the", "to",
-    "with", "alert", "incident", "threat", "suspicious", "malicious",
-    "source", "description", "title", "file", "origin", "log", "message",
-    "security", "event", "user",
-}
 _QUERY_FIELDS = {
     "alert_title",
     "title",
@@ -184,6 +188,22 @@ _FILE_TYPES = {
     "xlsx": "Office spreadsheet", "pdf": "PDF document", "zip": "archive", "rar": "archive", "7z": "archive",
 }
 _FILE_NAME_PATTERN = re.compile(r"(?<![\w.\-])[\w][\w.\-]*\.(?P<ext>" + "|".join(_FILE_TYPES) + r")\b", re.IGNORECASE)
+# well-known system binaries and tools: their name is the strongest signal of an alert, so it is kept instead of being reduced to a file type
+_KNOWN_BINARIES = {
+    "powershell", "powershell_ise", "pwsh", "cmd", "wscript", "cscript", "mshta", "rundll32", "regsvr32",
+    "regsvcs", "regasm", "msbuild", "installutil", "msiexec", "certutil", "certreq", "bitsadmin", "wmic",
+    "wmiprvse", "schtasks", "at", "sc", "reg", "regedit", "regini", "net", "net1", "netsh", "nltest",
+    "whoami", "ipconfig", "systeminfo", "tasklist", "taskkill", "nslookup", "ping", "arp", "route",
+    "netstat", "vssadmin", "wbadmin", "bcdedit", "wevtutil", "fsutil", "cipher", "forfiles", "cmstp",
+    "control", "odbcconf", "mavinject", "msdt", "msxsl", "pcalua", "esentutl", "expand", "extrac32",
+    "findstr", "ftp", "hh", "makecab", "mmc", "verclsid", "xwizard", "wuauclt", "ntdsutil", "dsquery",
+    "dllhost", "svchost", "lsass", "services", "smss", "csrss", "wininit", "winlogon", "explorer",
+    "conhost", "spoolsv", "taskhost", "taskhostw", "curl", "tar", "ssh", "scp", "comsvcs", "dbghelp",
+    "ntdll", "kernel32", "advapi32", "syncappvpublishingserver", "winword", "excel", "powerpnt",
+    "outlook", "onenote", "msaccess", "mspub", "acrord32", "chrome", "msedge", "firefox", "iexplore",
+    "psexec", "psexesvc", "procdump", "mimikatz", "rclone", "anydesk", "teamviewer", "screenconnect",
+    "plink", "putty", "nmap", "masscan", "winscp", "winrar", "sdelete",
+}
 _DOWNLOADS_PATH_PATTERN = re.compile(r"[\\/]downloads[\\/]", re.IGNORECASE)
 _LOG_LABEL_PATTERN = re.compile(r"\b(?:file|path|process|image|sha1|sha256|sha512|ip|storyline|site)\s*:", re.IGNORECASE)
 _LOG_FIELDS = {"generic_full_log", "windows_full_log", "full_log", "raw_log"}
@@ -197,3 +217,30 @@ _LOG_VALUE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _TITLE_PATTERN = re.compile(r"^#\s*(?P<title>.+?)(?:\s+##\s|\s*\?(?:\s|$)|$)")
+NO_ACTION_NAME = "no_action"
+_BENIGN_INTENT = re.compile(
+    r"\b(?:approved|authori[sz]ed|sanctioned|registered|whitelisted|allowlisted|benign|"
+    r"false[ -]positive|expected (?:activity|behaviou?r)|scheduled (?:scan|maintenance)|maintenance window)\b",
+    re.IGNORECASE,
+)
+_RRF_K = 60
+_TECHNIQUE_ID = re.compile(r"(?<![A-Za-z0-9])[Tt](\d{4})(?:[._](\d{3}))?(?!\d)")
+_TOKEN = re.compile(r"[a-z0-9]+")
+_LEXICAL_STOP_WORDS = {
+    "a", "an", "and", "are", "as", "at", "by", "detected", "detection",
+    "for", "from", "high", "in", "is", "of", "on", "or", "the", "to",
+    "with", "alert", "incident", "threat", "suspicious", "malicious",
+    "source", "description", "title", "file", "origin", "log", "message",
+    "security", "event", "user",
+}
+_K1 = 1.2
+_B = 0.75
+_VOWELS = "aeiou"
+RERANK_POOL_SIZE = int(os.environ.get("RERANK_POOL_SIZE", "48"))   # "normal" candidates sent to the cross-encoder (36 was cutting valid lexical candidates)
+ACTION_UNGATED_CANDIDATES = int(os.environ.get("ACTION_UNGATED_CANDIDATES", "4"))              # actions in the pool when the query does not ask for a response
+_PROTECTED_ORIGINS = {"category", "category_lexical", "attack_expansion"}
+_ACTION_INTENT = re.compile(
+    r"\b(?:isolat\w*|block\w*|disabl\w*|kill\w*|terminat\w*|quarantin\w*|captur\w*|"
+    r"revok\w*|reset\w*|contain\w*|remediat\w*)\b",
+    re.IGNORECASE,
+)

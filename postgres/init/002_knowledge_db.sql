@@ -19,17 +19,20 @@ CREATE TABLE IF NOT EXISTS kb_documents (
 CREATE INDEX IF NOT EXISTS idx_kb_documents_category ON kb_documents (category);
 
 CREATE TABLE IF NOT EXISTS incident_history (
-    id SERIAL PRIMARY KEY,
+    id SERIAL NOT NULL,
+    customer_id INTEGER NOT NULL,
     incident_id INTEGER,               -- original id from the operational incident_registry database
     source TEXT,
-    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
     summary TEXT,
     description TEXT,
     severity TEXT,
     resolution TEXT,
     lessons_learned TEXT,
     raw_payload JSONB,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (customer_id, id),
+    UNIQUE (id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_incident_history_created_at ON incident_history (created_at);
