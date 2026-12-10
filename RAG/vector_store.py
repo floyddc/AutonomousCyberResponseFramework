@@ -1,4 +1,5 @@
 from typing import List
+import os
 import chromadb
 from tqdm import tqdm
 import config
@@ -8,7 +9,10 @@ from .embeddings import embed_texts
 _generation = 0
 
 
-def _client() -> chromadb.PersistentClient:
+def _client():
+    host = os.environ.get("CHROMA_HOST")
+    if host:
+        return chromadb.HttpClient(host=host, port=int(os.environ.get("CHROMA_PORT", "8000")))
     return chromadb.PersistentClient(path=config.INDICES_DIR)
 
 def index_generation() -> int:
