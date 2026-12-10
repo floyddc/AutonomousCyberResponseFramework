@@ -224,6 +224,7 @@ services:
       - "${FRAMEWORK_BIND_IP:-127.0.0.1}:5432:5432"
     volumes:
       - ./postgres/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - ./postgres/initial-server-state:/usr/local/etc/haproxy/initial-server-state:ro
     depends_on:
       postgres-1:
         condition: service_healthy
