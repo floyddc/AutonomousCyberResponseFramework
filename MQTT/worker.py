@@ -46,6 +46,18 @@ class Worker(ABC):
     def set_readiness_event(self, ready_event: threading.Event) -> None:
         self._ready_event = ready_event
 
+    @property
+    def processing_alive(self) -> bool:
+        return self._worker_thread is not None and self._worker_thread.is_alive()
+
+    @property
+    def is_ready(self) -> bool:
+        return (
+            self._ready_event.is_set()
+            and self.mqtt.is_connected
+            and self.processing_alive
+        )
+
     # MQTT TOPIC ----------------------------------------------------------------------------------------------------------------------------------------------------------     
     @property
     def subscription_topic(self) -> str:

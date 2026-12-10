@@ -1,3 +1,53 @@
+x-app: &app
+  image: cyber-response-app:local
+  build:
+    context: ./python
+    dockerfile: Dockerfile
+  environment:
+    HF_TOKEN: ${HF_TOKEN:-}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    AGENT_CREDENTIAL_FILE: /run/acr-agent-credentials/credential
+    APPROVAL_TOKEN: ${APPROVAL_TOKEN:-}
+    PYTHONPATH: /app:/app/RAG:/app/MAPE:/app/knowledge:/app/postgres:/app/MQTT
+    MQTT_BROKERS: "emqx-1:1883,emqx-2:1883,emqx-3:1883"
+    CHROMA_HOST: chroma
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - ./.agent-credentials/framework:/run/acr-agent-credentials:ro
+    - hf_cache:/root/.cache/huggingface
+    - ./python:/app
+    - ./RAG:/app/RAG
+    - ./knowledge:/app/knowledge
+    - ./postgres:/app/postgres
+    - ./MAPE:/app/MAPE
+    - ./MQTT:/app/MQTT
+  working_dir: /app
+  networks:
+    - default
+    - emqx-net
+  restart: unless-stopped
+
+x-worker: &worker
+  <<: *app
+  depends_on:
+    postgres-init:
+      condition: service_completed_successfully
+    chroma:
+      condition: service_healthy
+    emqx-1:
+      condition: service_healthy
+    emqx-2:
+      condition: service_healthy
+    emqx-3:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)"]
+    interval: 5s
+    timeout: 3s
+    retries: 5
+    start_period: 30s
+
 services:
   etcd-1:
     image: quay.io/coreos/etcd:v3.5.17
@@ -257,63 +307,79 @@ services:
 
     restart: unless-stopped
 
-  python:
-    build:
-      context: ./python
-      dockerfile: Dockerfile
+  chroma:
+    <<: *app
+    command: ["chroma", "run", "--host", "0.0.0.0", "--port", "8000", "--path", "/app/knowledge/indices"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import chromadb; chromadb.HttpClient(host='127.0.0.1', port=8000).heartbeat()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
 
-    image: cyber-response-app:local
-
-    container_name: python-app
-
+  api:
+    <<: *app
     depends_on:
       postgres-init:
         condition: service_completed_successfully
       otel-collector:
         condition: service_started
-      emqx-1:
-        condition: service_healthy
-      emqx-2:
-        condition: service_healthy
-      emqx-3:
-        condition: service_healthy
+    command: ["python", "main.py"]
+    deploy:
+      replicas: ${API_REPLICAS:-2}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
 
-    environment:
-      HF_TOKEN: ${HF_TOKEN}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-      AGENT_CREDENTIAL_FILE: /run/acr-agent-credentials/credential
-      APPROVAL_TOKEN: ${APPROVAL_TOKEN:-}
-      PYTHONPATH: /app:/app/RAG:/app/MAPE:/app/knowledge:/app/postgres:/app/MQTT
-      MQTT_BROKERS: "emqx-1:1883,emqx-2:1883,emqx-3:1883"
-
+  api-balancer:
+    image: haproxy:3.0-alpine
     ports:
       - "${FRAMEWORK_BIND_IP:-127.0.0.1}:8000:8000"
-
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-
     volumes:
-      - ./.agent-credentials/framework:/run/acr-agent-credentials:ro
-      - hf_cache:/root/.cache/huggingface
-      - ./python:/app
-      - ./RAG:/app/RAG
-      - ./knowledge:/app/knowledge
-      - ./postgres:/app/postgres
-      - ./MAPE:/app/MAPE
-      - ./MQTT:/app/MQTT
-
-    working_dir: /app
-
-    stdin_open: true
-    tty: true
-
-    command: python main.py
-
-    networks:
-      - default
-      - emqx-net
-
+      - ./python/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on:
+      api:
+        condition: service_started
     restart: unless-stopped
+
+  retrieve-worker:
+    <<: *worker
+    command: ["python", "worker_service.py", "retrieve"]
+    deploy:
+      replicas: ${RETRIEVE_WORKER_REPLICAS:-2}
+
+  triage-worker:
+    <<: *worker
+    command: ["python", "worker_service.py", "triage"]
+    deploy:
+      replicas: ${TRIAGE_WORKER_REPLICAS:-2}
+
+  planner-worker:
+    <<: *worker
+    command: ["python", "worker_service.py", "planner"]
+    deploy:
+      replicas: ${PLANNER_WORKER_REPLICAS:-2}
+
+  validation-worker:
+    <<: *worker
+    command: ["python", "worker_service.py", "validation"]
+    deploy:
+      replicas: ${VALIDATION_WORKER_REPLICAS:-2}
+
+  response-worker:
+    <<: *worker
+    command: ["python", "worker_service.py", "response"]
+    deploy:
+      replicas: ${RESPONSE_WORKER_REPLICAS:-2}
+
+  recovery:
+    <<: *app
+    command: ["python", "-m", "knowledge.recovery_daemon"]
+    depends_on:
+      postgres-init:
+        condition: service_completed_successfully
 
   outbox-publisher:
     build:
@@ -332,6 +398,16 @@ services:
       emqx-2:
         condition: service_healthy
       emqx-3:
+        condition: service_healthy
+      retrieve-worker:
+        condition: service_healthy
+      triage-worker:
+        condition: service_healthy
+      planner-worker:
+        condition: service_healthy
+      validation-worker:
+        condition: service_healthy
+      response-worker:
         condition: service_healthy
 
     environment:
@@ -353,6 +429,16 @@ services:
       - emqx-net
 
     restart: unless-stopped
+
+  warmup:
+    <<: *app
+    command: ["python", "warmup.py"]
+    depends_on:
+      api:
+        condition: service_healthy
+      outbox-publisher:
+        condition: service_started
+    restart: "no"
 
   emqx-1:
     image: emqx:5.8.8

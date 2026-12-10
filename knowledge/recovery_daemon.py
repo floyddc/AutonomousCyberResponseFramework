@@ -45,7 +45,7 @@ class MaintenanceDaemon:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    daemon = MaintenanceDaemon(interval_seconds=30, stale_timeout_seconds=120)
+    daemon = MaintenanceDaemon(interval_seconds=20, stale_timeout_seconds=60)
     try:
         daemon.run()
     except KeyboardInterrupt:
