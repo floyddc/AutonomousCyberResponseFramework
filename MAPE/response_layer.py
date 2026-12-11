@@ -17,7 +17,7 @@ class ResponseLayer:
         self.executor = executor or RemoteExecutor(registry=self.registry)
 
     def _execute_action(
-        self, action: Dict[str, Any]
+        self, incident_id: int, action: Dict[str, Any]
     ) -> Dict[str, Any]:
         action_result = {"action": action, "outcome": "unknown"}
 
@@ -69,7 +69,7 @@ class ResponseLayer:
             )
 
             results = [
-                self._execute_action(action)
+                self._execute_action(incident_id, action)
                 for action in approved_actions
             ]
 

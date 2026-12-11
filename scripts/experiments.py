@@ -46,7 +46,7 @@ def eventually(description, func, timeout=180, interval=1):
             result = func()
             if result:
                 return result, time.monotonic() - started
-        except (RuntimeError, subprocess.TimeoutExpired, URLError) as exc:
+        except (RuntimeError, TimeoutError, subprocess.TimeoutExpired, URLError) as exc:
             last_error = str(exc)
         time.sleep(interval)
     raise TimeoutError(f"{description} timed out after {timeout}s; last error: {last_error}")
@@ -159,8 +159,12 @@ def api(args):
         with urlopen(url, timeout=3) as response:
             return response.status == 200 and json.load(response)["status"] == "ok"
 
-    if not healthy():
-        raise RuntimeError("Baseline API health check failed")
+    try:
+        baseline_healthy = healthy()
+    except (TimeoutError, URLError) as exc:
+        raise RuntimeError(f"Baseline API health check failed for {url}: {exc}") from exc
+    if not baseline_healthy:
+        raise RuntimeError(f"Baseline API health check failed for {url}")
     with stopped(ids[:1]):
         _, elapsed = eventually("load balancer health", healthy, timeout=args.timeout)
         for _ in range(5):
@@ -325,13 +329,15 @@ def main():
     parser.add_argument("experiment", choices=EXPERIMENTS)
     parser.add_argument("--timeout", type=int, default=240)
     parser.add_argument("--count", type=int, default=10)
-    parser.add_argument("--api-url", default="http://127.0.0.1:8000")
+    parser.add_argument("--api-url", help="API balancer base URL, e.g. http://<FRAMEWORK_TS_IP>:8000")
     parser.add_argument("--confirm-test-environment", action="store_true")
     args = parser.parse_args()
     if args.timeout <= 0 or not 1 <= args.count <= 100:
         parser.error("--timeout must be positive and --count must be between 1 and 100")
     if not args.confirm_test_environment:
         parser.error("Pass --confirm-test-environment only on a dedicated test deployment")
+    if args.experiment == "api" and not args.api_url:
+        parser.error("api requires --api-url (use the address where the API balancer is exposed)")
     try:
         EXPERIMENTS[args.experiment](args)
     except (RuntimeError, ValueError, TimeoutError, subprocess.TimeoutExpired, URLError) as exc:
